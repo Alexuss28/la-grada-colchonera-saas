@@ -147,3 +147,10 @@ vite.config.ts.timestamp-*
 
 # Turbo Repo
 .turbo
+
+# Archivos de trabajo que no son del proyecto (capturas, entregas, copias de ramas, parches)
+Claude outputs/
+*.bundle
+*.patch
+diagrama-secuencia-*.pdf
+diagrama-secuencia-*.png

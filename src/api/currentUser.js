@@ -1,6 +1,7 @@
 // Identifica al usuario que hace la petición a partir de su sesión.
-// La sesión solo guarda el id del usuario; en cada petición se vuelve a leer de la capa de lógica,
-// así un usuario eliminado deja de estar autenticado aunque conserve la cookie.
+// La sesión solo guarda el id del usuario y la huella de sus credenciales; en cada petición se vuelve a
+// leer de la capa de lógica, así un usuario eliminado deja de estar autenticado aunque conserve la cookie,
+// y al cambiar la contraseña se cierran las sesiones abiertas en otros dispositivos.
 
 const { STATUS } = require('../models/user');
 
@@ -10,12 +11,14 @@ function currentUser({ userService }) {
     const userId = req.session?.userId;
     if (userId) {
       try {
-        const user = await userService.getUserById(userId);
-        if (user.status === STATUS.ACTIVE) req.user = user;
+        const { user, stamp } = await userService.getSessionUser(userId);
+        // La huella tiene que coincidir siempre: una sesión sin huella (abierta antes de este cambio) o con
+        // una huella antigua (se cambió la contraseña en otro sitio) deja de valer y hay que volver a entrar
+        if (user.status === STATUS.ACTIVE && req.session.huella === stamp) req.user = user;
       } catch {
         // el usuario ya no existe
       }
-      if (!req.user) delete req.session.userId;
+      if (!req.user) { delete req.session.userId; delete req.session.huella; }
     }
     next();
   };
