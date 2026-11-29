@@ -22,7 +22,19 @@ function publicBaseUrl(req, publicUrl) {
   return publicUrl || `${req.protocol}://${req.get('host')}`;
 }
 
-function createAuthRouter({ userService, accountConfirmation, oauthClients = {}, sessionCookieName, publicUrl }) {
+// «¿Olvidaste tu contraseña?» tarda siempre lo mismo exista o no la cuenta: si no, midiendo el tiempo
+// (enviar un correo por SMTP tarda cientos de milisegundos) se podría saber qué emails están registrados.
+// No se responde antes de TIEMPO_MINIMO y, si el correo tarda más de TIEMPO_MAXIMO, se responde igualmente
+// y el envío termina por su cuenta. (No se lanza sin esperar: en Cloud Run la CPU solo está asignada mientras
+// se atiende la petición, así que un envío "en segundo plano" podría quedarse a medias.)
+const TIEMPO_MINIMO_RECUPERAR_MS = 1500;
+const TIEMPO_MAXIMO_RECUPERAR_MS = 4000;
+const esperar = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+function createAuthRouter({
+  userService, accountConfirmation, passwordReset, oauthClients = {}, sessionCookieName, publicUrl,
+  tiemposRecuperar = { minimo: TIEMPO_MINIMO_RECUPERAR_MS, maximo: TIEMPO_MAXIMO_RECUPERAR_MS },
+}) {
   const router = express.Router();
 
   router.post('/register', async (req, res) => {
@@ -83,6 +95,36 @@ function createAuthRouter({ userService, accountConfirmation, oauthClients = {},
     });
   });
 
+  // «¿Olvidaste tu contraseña?»: envía un enlace para poner otra. La respuesta es la misma
+  // exista o no la cuenta (y aunque falle el correo), para no revelar qué emails están registrados.
+  router.post('/forgot-password', async (req, res) => {
+    const email = req.body?.email;
+    if (typeof email !== 'string' || !email.trim()) {
+      throw new ValidationError('Escribe el email de tu cuenta');
+    }
+    const envio = passwordReset.requestReset(email, { baseUrl: publicBaseUrl(req, publicUrl) })
+      .then((sent) => {
+        if (sent) req.log.info('mail.password_reset_sent', 'Correo para cambiar la contraseña enviado', { email: email.trim().toLowerCase() });
+      })
+      .catch((error) => {
+        req.log.error('mail.failed', 'No se ha podido enviar el correo para cambiar la contraseña', { error });
+      });
+    await Promise.race([
+      Promise.all([envio, esperar(tiemposRecuperar.minimo)]),
+      esperar(tiemposRecuperar.maximo),
+    ]);
+    res.status(202).json({
+      message: 'Si hay una cuenta con ese email, te hemos enviado un enlace para cambiar la contraseña. Mira también en spam.',
+    });
+  });
+
+  // Contraseña nueva con el token del enlace: { token, password }
+  router.post('/reset-password', async (req, res) => {
+    const user = await passwordReset.resetPassword(req.body?.token, req.body?.password);
+    req.log.info('auth.password_reset', 'Contraseña cambiada con el enlace del correo', { userId: user.id });
+    res.json({ message: 'Contraseña cambiada. Ya puedes entrar con la nueva.' });
+  });
+
   router.post('/login', async (req, res) => {
     let user;
     try {
@@ -102,6 +144,7 @@ function createAuthRouter({ userService, accountConfirmation, oauthClients = {},
     // Nueva sesión al iniciar sesión (evita la fijación de sesión)
     await regenerate(req.session);
     req.session.userId = user.id;
+    req.session.huella = await userService.getCredentialStamp(user.id);
     req.log.info('auth.login', 'Inicio de sesión', { userId: user.id, role: user.role });
     res.json(user);
   });
@@ -154,6 +197,7 @@ function createAuthRouter({ userService, accountConfirmation, oauthClients = {},
       });
       await regenerate(req.session);
       req.session.userId = user.id;
+      req.session.huella = await userService.getCredentialStamp(user.id);
       req.log.info('auth.login', 'Inicio de sesión con Google', { userId: user.id, role: user.role, created });
       return res.redirect(303, `/?aviso=${created ? 'google-cuenta-creada' : 'google-ok'}#/jugar`);
     } catch (error) {

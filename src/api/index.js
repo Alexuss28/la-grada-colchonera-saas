@@ -9,7 +9,7 @@ const { currentUser, requireAuth } = require('./currentUser');
 const { errorHandler, notFoundHandler } = require('./errorHandler');
 const { requestLogger } = require('./requestLogger');
 
-function createApiRouter({ userService, accountConfirmation, juegoService, oauthClients, config, logger }) {
+function createApiRouter({ userService, accountConfirmation, passwordReset, juegoService, oauthClients, config, logger }) {
   const router = express.Router();
 
   router.use(requestLogger({ logger }));
@@ -23,9 +23,11 @@ function createApiRouter({ userService, accountConfirmation, juegoService, oauth
   router.use('/auth', createAuthRouter({
     userService,
     accountConfirmation,
+    passwordReset,
     oauthClients,
     sessionCookieName: config.sessionCookieName,
     publicUrl: config.publicUrl,
+    tiemposRecuperar: config.tiemposRecuperar, // solo las pruebas lo cambian (por defecto 1,5 s – 4 s)
   }));
   // Público (sin sesión): comprueba si el dominio de un email está permitido
   router.use('/prueba', createPruebaRouter({ allowedDomains: config.allowedDomains || [] }));
